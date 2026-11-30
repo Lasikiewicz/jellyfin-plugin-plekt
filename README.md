@@ -28,7 +28,11 @@ After installing the plugin and restarting Jellyfin, open **Dashboard > Plugins 
 
 - **Plekt webhook address**: paste the complete address from **Plekt > Settings > Media Servers > Webhooks**. Jellyfin must be able to reach the host in that address. For example, `localhost` refers to Jellyfin's own network namespace, which may differ from Plekt when they run in separate containers.
 
+To send other people's activity to their own Plekt accounts, first connect each person's Plekt account to their Jellyfin user. Then, under **Additional users** on the plugin settings page, select **Add user**, choose the Jellyfin user from the list, and paste the complete webhook address from that person's Plekt account. Add one row per person. Each additional address receives only its own user's events; the main address keeps its existing behavior. Keep these addresses private: they contain webhook tokens.
+
 The plugin posts directly to the supplied address, including its existing token query. It does not require the Jellyfin Webhook plugin or a new Plekt server endpoint. Existing split URL/secret settings continue to work until a complete webhook address is entered.
+
+Starting with **v0.1.1**, playback and `UserDataSaved` payloads also include an optional versioned `LibraryContext` object (`Version: 1`, `ServerId`, `ItemId`, `LibraryId`, `LibraryIds`, `LibraryName`, `CollectionType`, `ResolutionStatus`) and `ServerId`, resolved from Jellyfin's `ILibraryManager.GetCollectionFolders` API with short-lived caching and cache invalidation on library changes. Library selection stays centralized in Plekt (**Settings > Media Servers**); the plugin does not keep a separate library filter. Older Plekt servers safely ignore the extra fields, and newer Plekt servers fall back to Jellyfin's `/Items/{id}/Ancestors` API for older plugin builds or the third-party Jellyfin Webhook plugin.
 
 Delivery is best-effort with a short timeout. The plugin does not persist or retry failed events. Plekt's scheduled Jellyfin sync remains the catch-up path.
 

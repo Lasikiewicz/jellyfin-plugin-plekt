@@ -12,6 +12,9 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string WebhookUrl { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets additional user ID and webhook address pairs.</summary>
+    public string AdditionalWebhookUrls { get; set; } = string.Empty;
+
     /// <summary>
     /// Gets or sets the legacy base URL used by earlier plugin versions.
     /// </summary>

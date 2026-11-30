@@ -5,7 +5,7 @@
     <title>Plekt</title>
 </head>
 <body>
-    <div id="PlektConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+    <div id="PlektConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select">
         <div data-role="content">
             <div class="content-primary">
                 <h2>Plekt connection</h2>
@@ -16,32 +16,104 @@
                         <input id="WebhookUrl" name="WebhookUrl" type="url" is="emby-input" placeholder="http://localhost:5056/api/webhook?token=..." required />
                         <div class="fieldDescription">Paste the full address exactly as shown in Plekt. Jellyfin must be able to reach the host in that address.</div>
                     </div>
+                    <h3>Additional users</h3>
+                    <p class="fieldDescription">To send another person's activity to their own Plekt account, add a row, choose their Jellyfin user, and paste the complete webhook address from their Plekt account. Each address receives only that user's events. In each Plekt account, connect the matching Jellyfin user.</p>
+                    <div id="PlektAdditionalRows"></div>
+                    <button is="emby-button" type="button" id="PlektAddUser" class="raised emby-button"><span>Add user</span></button>
+                    <br /><br />
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
                 </form>
                 <p id="PlektStatus" role="status" aria-live="polite"></p>
             </div>
         </div>
         <script>
+            // Jellyfin rewrites dollar-brace placeholders in plugin pages as translation keys: never use template literals here.
             const PlektConfig = { pluginUniqueId: 'f80947da-37dc-43e6-9f0d-1c77014b8118' };
             const page = document.querySelector('#PlektConfigPage');
             const form = document.querySelector('#PlektConfigForm');
             const status = document.querySelector('#PlektStatus');
+            const rows = document.querySelector('#PlektAdditionalRows');
+            let plektUsers = [];
+
+            function addRow(userId = '', url = '') {
+                const row = document.createElement('div');
+                row.className = 'plektAdditionalRow';
+                row.style.cssText = 'display: flex; flex-wrap: wrap; gap: 0.5em; align-items: flex-end; margin-bottom: 1em;';
+                const select = document.createElement('select');
+                select.className = 'plektUser emby-select emby-select-withcolor';
+                select.setAttribute('aria-label', 'Jellyfin user');
+                select.style.cssText = 'flex: 1 1 12em; min-width: 10em;';
+                select.add(new Option('Choose a user', ''));
+                for (const user of plektUsers) select.add(new Option(user.Name, user.Id));
+                const known = plektUsers.some(user => user.Id.replace(/-/g, '').toLowerCase() === userId.replace(/-/g, '').toLowerCase());
+                if (userId && !known) select.add(new Option('Unknown user (' + userId + ')', userId));
+                const match = Array.from(select.options).find(option => option.value && option.value.replace(/-/g, '').toLowerCase() === userId.replace(/-/g, '').toLowerCase());
+                select.value = match ? match.value : '';
+                const input = document.createElement('input');
+                input.className = 'plektUrl emby-input';
+                input.type = 'url';
+                input.placeholder = 'Complete Plekt webhook address';
+                input.setAttribute('aria-label', 'Plekt webhook address for this user');
+                input.style.cssText = 'flex: 3 1 20em; min-width: 12em;';
+                input.value = url;
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'raised emby-button';
+                remove.textContent = 'Remove';
+                remove.addEventListener('click', () => row.remove());
+                row.append(select, input, remove);
+                rows.append(row);
+            }
+
+            function loadRows(saved) {
+                rows.textContent = '';
+                for (const entry of (saved || '').split(/[;\r\n]+/).map(value => value.trim()).filter(Boolean)) {
+                    const separator = entry.indexOf('|');
+                    if (separator > 0) addRow(entry.slice(0, separator).trim(), entry.slice(separator + 1).trim());
+                }
+            }
+
+            document.querySelector('#PlektAddUser').addEventListener('click', () => addRow());
 
             page.addEventListener('pageshow', () => {
                 Dashboard.showLoadingMsg();
-                ApiClient.getPluginConfiguration(PlektConfig.pluginUniqueId).then(config => {
+                Promise.all([
+                    ApiClient.getPluginConfiguration(PlektConfig.pluginUniqueId),
+                    ApiClient.getUsers().catch(() => [])
+                ]).then(([config, users]) => {
+                    plektUsers = (users || []).slice().sort((a, b) => a.Name.localeCompare(b.Name));
                     document.querySelector('#WebhookUrl').value = config.WebhookUrl || '';
+                    loadRows(config.AdditionalWebhookUrls);
                     if (!config.WebhookUrl && config.PlektUrl && config.WebhookSecret) {
-                        document.querySelector('#WebhookUrl').value = `${config.PlektUrl.replace(/\/$/, '')}/api/webhook?token=${encodeURIComponent(config.WebhookSecret)}`;
+                        document.querySelector('#WebhookUrl').value = config.PlektUrl.replace(/\/$/, '') + '/api/webhook?token=' + encodeURIComponent(config.WebhookSecret);
                     }
                 }).finally(() => Dashboard.hideLoadingMsg());
             });
 
             form.addEventListener('submit', event => {
                 event.preventDefault();
+                const entries = [];
+                const rowElements = Array.from(rows.querySelectorAll('.plektAdditionalRow'));
+                for (const [index, row] of rowElements.entries()) {
+                    const userId = row.querySelector('.plektUser').value.trim();
+                    const url = row.querySelector('.plektUrl').value.trim();
+                    if (!userId && !url) continue;
+                    let valid = Boolean(userId) && !url.includes(';');
+                    try {
+                        valid = valid && ['http:', 'https:'].includes(new URL(url).protocol);
+                    } catch {
+                        valid = false;
+                    }
+                    if (!valid) {
+                        status.textContent = 'Check additional user ' + (index + 1) + ': choose a Jellyfin user and paste the complete http or https webhook address from their Plekt account.';
+                        return;
+                    }
+                    entries.push(userId + '|' + url);
+                }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(PlektConfig.pluginUniqueId).then(config => {
                     config.WebhookUrl = document.querySelector('#WebhookUrl').value.trim();
+                    config.AdditionalWebhookUrls = entries.join('\n');
                     return ApiClient.updatePluginConfiguration(PlektConfig.pluginUniqueId, config);
                 }).then(result => {
                     status.textContent = 'Plekt settings saved.';

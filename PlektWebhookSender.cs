@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -15,19 +16,56 @@ namespace Jellyfin.Plugin.Plekt;
 /// <summary>
 /// Creates Jellyfin Webhook plugin-compatible payloads and posts them to Plekt.
 /// </summary>
-public sealed class PlektWebhookSender
+public sealed class PlektWebhookSender : IDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = null };
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILibraryManager _libraryManager;
+    private readonly IServerApplicationHost _applicationHost;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastProgressSent = new();
+    private readonly LibraryContextResolver _libraryContextResolver;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PlektWebhookSender"/> class.
     /// </summary>
     /// <param name="httpClientFactory">Jellyfin's HTTP client factory.</param>
-    public PlektWebhookSender(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
+    /// <param name="libraryManager">Jellyfin's library manager for resolving library roots.</param>
+    /// <param name="applicationHost">Jellyfin's server application host for reading the stable server ID.</param>
+    public PlektWebhookSender(
+        IHttpClientFactory httpClientFactory,
+        ILibraryManager libraryManager,
+        IServerApplicationHost applicationHost)
+    {
+        _httpClientFactory = httpClientFactory;
+        _libraryManager = libraryManager;
+        _applicationHost = applicationHost;
+        _libraryContextResolver = new LibraryContextResolver(
+            item => _libraryManager.GetCollectionFolders(item),
+            () => _applicationHost.SystemId);
+        _libraryManager.ItemUpdated += OnLibraryItemChanged;
+        _libraryManager.ItemRemoved += OnLibraryItemChanged;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _libraryManager.ItemUpdated -= OnLibraryItemChanged;
+        _libraryManager.ItemRemoved -= OnLibraryItemChanged;
+    }
+
+    private void OnLibraryItemChanged(object? sender, ItemChangeEventArgs e)
+    {
+        try
+        {
+            _libraryContextResolver.Invalidate(e.Item);
+        }
+        catch (Exception)
+        {
+            // Never throw into Jellyfin's library manager callbacks.
+        }
+    }
 
     /// <summary>
     /// Posts a playback event for each user to Plekt.
@@ -116,7 +154,18 @@ public sealed class PlektWebhookSender
         return true;
     }
 
-    private static Dictionary<string, object?> CreatePayload(string notificationType, BaseItem item, Guid userId, string userName)
+    internal Dictionary<string, object?> CreatePayload(string notificationType, BaseItem item, Guid userId, string userName)
+    {
+        return CreatePayload(notificationType, item, userId, userName, _applicationHost.SystemId, _libraryContextResolver.Resolve(item));
+    }
+
+    internal static Dictionary<string, object?> CreatePayload(
+        string notificationType,
+        BaseItem item,
+        Guid userId,
+        string userName,
+        string? serverId,
+        Dictionary<string, object?> libraryContext)
     {
         var itemData = new Dictionary<string, object?>
         {
@@ -143,10 +192,12 @@ public sealed class PlektWebhookSender
         return new Dictionary<string, object?>
         {
             ["NotificationType"] = notificationType,
+            ["ServerId"] = serverId,
             ["ItemId"] = JellyfinId(item.Id),
             ["ItemType"] = item.GetType().Name,
             ["Name"] = item.Name,
             ["Item"] = itemData,
+            ["LibraryContext"] = libraryContext,
             ["UserId"] = JellyfinId(userId),
             ["UserName"] = userName,
             ["Timestamp"] = DateTimeOffset.UtcNow,
@@ -179,41 +230,61 @@ public sealed class PlektWebhookSender
         if (!string.IsNullOrWhiteSpace(sessionId)) payload["SessionId"] = sessionId;
     }
 
-    private async Task<bool> PostAsync(Dictionary<string, object?> payload, ILogger logger)
+    internal static IReadOnlyList<Uri> ResolveEndpoints(PluginConfiguration? configuration, string? userId)
     {
-        var configuration = Plugin.Instance?.Configuration;
-        var webhookUrl = configuration?.WebhookUrl?.Trim();
-        if (string.IsNullOrWhiteSpace(webhookUrl))
+        var urls = new List<string>();
+        var primary = configuration?.WebhookUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(primary))
         {
-            // Keep existing installations working until they replace the split settings.
             var baseUrl = configuration?.PlektUrl?.Trim().TrimEnd('/');
             var secret = configuration?.WebhookSecret?.Trim();
-            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(secret)) return false;
-            webhookUrl = $"{baseUrl}/api/webhook?token={Uri.EscapeDataString(secret)}";
+            if (!string.IsNullOrWhiteSpace(baseUrl) && !string.IsNullOrWhiteSpace(secret))
+                primary = $"{baseUrl}/api/webhook?token={Uri.EscapeDataString(secret)}";
         }
+        if (!string.IsNullOrWhiteSpace(primary)) urls.Add(primary);
 
-        if (!Uri.TryCreate(webhookUrl, UriKind.Absolute, out var endpoint)
-            || (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
+        if (Guid.TryParse(userId, out var incomingUser))
         {
-            logger.LogWarning("Plekt webhook delivery failed (invalid webhook address)");
+            foreach (var entry in (configuration?.AdditionalWebhookUrls ?? string.Empty).Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = entry.Split('|', 2);
+                if (parts.Length == 2 && Guid.TryParse(parts[0].Trim(), out var mappedUser) && incomingUser == mappedUser)
+                    urls.Add(parts[1].Trim());
+            }
+        }
+        return urls.Distinct(StringComparer.Ordinal)
+            .Select(url => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) ? uri : null)
+            .Where(uri => uri is not null).Cast<Uri>().ToArray();
+    }
+
+    private async Task<bool> PostAsync(Dictionary<string, object?> payload, ILogger logger)
+    {
+        var endpoints = ResolveEndpoints(Plugin.Instance?.Configuration, payload.GetValueOrDefault("UserId")?.ToString());
+        if (endpoints.Count == 0)
+        {
+            logger.LogWarning("Plekt webhook delivery failed (no valid webhook address for this event)");
             return false;
         }
-        try
+        var succeeded = false;
+        foreach (var endpoint in endpoints)
         {
-            // Use Jellyfin's default named HTTP client.
-            var client = _httpClientFactory.CreateClient(NamedClient.Default);
-            using var timeout = new CancellationTokenSource(RequestTimeout);
-            using var response = await client.PostAsJsonAsync(endpoint, payload, JsonOptions, timeout.Token).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            return true;
+            try
+            {
+                var client = _httpClientFactory.CreateClient(NamedClient.Default);
+                using var timeout = new CancellationTokenSource(RequestTimeout);
+                using var response = await client.PostAsJsonAsync(endpoint, payload, JsonOptions, timeout.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                succeeded = true;
+            }
+            catch (Exception ex)
+            {
+                // Do not log exception details: transport diagnostics can include request URLs.
+                logger.LogWarning("Plekt webhook delivery failed ({Failure})", ex is HttpRequestException requestException
+                    ? requestException.StatusCode?.ToString() ?? "network error"
+                    : ex is TaskCanceledException ? "timeout" : "unexpected error");
+            }
         }
-        catch (Exception ex)
-        {
-            // Do not log exception details: transport diagnostics can include request URLs.
-            logger.LogWarning("Plekt webhook delivery failed ({Failure})", ex is HttpRequestException requestException
-                ? requestException.StatusCode?.ToString() ?? "network error"
-                : ex is TaskCanceledException ? "timeout" : "unexpected error");
-            return false;
-        }
+        return succeeded;
     }
 }

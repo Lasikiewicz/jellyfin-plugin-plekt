@@ -3,8 +3,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Jellyfin.Plugin.Plekt</RootNamespace>
     <AssemblyName>Jellyfin.Plugin.Plekt</AssemblyName>
-    <Version>0.1.0.10</Version>
-    <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**</DefaultItemExcludes>
+    <Version>0.1.1.0</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/bin/**;**/obj/**;tests/**</DefaultItemExcludes>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -18,6 +18,10 @@
     <PackageReference Include="Jellyfin.Model" Version="12.2.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Jellyfin.Plugin.Plekt.Tests" />
   </ItemGroup>
 
   <ItemGroup>
