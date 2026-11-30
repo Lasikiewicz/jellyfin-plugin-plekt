@@ -198,6 +198,7 @@ public sealed class PlektWebhookSender : IDisposable
             ["Name"] = item.Name,
             ["Item"] = itemData,
             ["LibraryContext"] = libraryContext,
+            ["PluginVersion"] = PluginVersion,
             ["UserId"] = JellyfinId(userId),
             ["UserName"] = userName,
             ["Timestamp"] = DateTimeOffset.UtcNow,
@@ -229,6 +230,12 @@ public sealed class PlektWebhookSender : IDisposable
         if (!string.IsNullOrWhiteSpace(client)) payload["ClientName"] = client;
         if (!string.IsNullOrWhiteSpace(sessionId)) payload["SessionId"] = sessionId;
     }
+
+    /// <summary>
+    /// Gets this plugin's version, sent with every event so Plekt can tell when a newer plugin release exists.
+    /// </summary>
+    internal static string PluginVersion { get; } =
+        typeof(PlektWebhookSender).Assembly.GetName().Version?.ToString() ?? string.Empty;
 
     internal static IReadOnlyList<Uri> ResolveEndpoints(PluginConfiguration? configuration, string? userId)
     {

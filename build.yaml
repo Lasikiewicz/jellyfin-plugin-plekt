@@ -1,7 +1,7 @@
 ---
 name: "Plekt"
 guid: "f80947da-37dc-43e6-9f0d-1c77014b8118"
-version: "0.1.1"
+version: "0.1.2"
 targetAbi: "12.2.0.0"
 framework: "net10.0"
 overview: "Send Jellyfin playback and watch-state changes to Plekt."
@@ -14,4 +14,4 @@ imagePath: "image.png"
 artifacts:
 - "Jellyfin.Plugin.Plekt.dll"
 changelog: >
-  Send each additional Jellyfin user's events to their own Plekt account: add users from a list in the plugin settings. Include optional versioned LibraryContext and ServerId in playback and watched-state payloads so Plekt can enforce monitored-library selection without an extra API lookup.
+  Report the plugin version with every event so Plekt can tell you when a newer Plekt plugin release is available.
