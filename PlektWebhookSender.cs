@@ -20,12 +20,14 @@ public sealed class PlektWebhookSender : IDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = null };
+    internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = null };
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILibraryManager _libraryManager;
     private readonly IServerApplicationHost _applicationHost;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastProgressSent = new();
     private readonly LibraryContextResolver _libraryContextResolver;
+    private readonly PlektEventFeed _eventFeed;
+    private int _noEndpointWarned;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PlektWebhookSender"/> class.
@@ -33,12 +35,15 @@ public sealed class PlektWebhookSender : IDisposable
     /// <param name="httpClientFactory">Jellyfin's HTTP client factory.</param>
     /// <param name="libraryManager">Jellyfin's library manager for resolving library roots.</param>
     /// <param name="applicationHost">Jellyfin's server application host for reading the stable server ID.</param>
+    /// <param name="eventFeed">The per-user event feed that users' own Plekt reads.</param>
     public PlektWebhookSender(
         IHttpClientFactory httpClientFactory,
         ILibraryManager libraryManager,
-        IServerApplicationHost applicationHost)
+        IServerApplicationHost applicationHost,
+        PlektEventFeed eventFeed)
     {
         _httpClientFactory = httpClientFactory;
+        _eventFeed = eventFeed;
         _libraryManager = libraryManager;
         _applicationHost = applicationHost;
         _libraryContextResolver = new LibraryContextResolver(
@@ -104,6 +109,7 @@ public sealed class PlektWebhookSender : IDisposable
 
             var payload = CreatePayload(notificationType, item, user.Id, user.Username);
             AddPlaybackFields(payload, positionTicks, playedToCompletion, device, deviceId, client, sessionId);
+            PublishToFeed(user.Id, payload, logger);
             await PostAsync(payload, logger).ConfigureAwait(false);
         }
     }
@@ -131,11 +137,35 @@ public sealed class PlektWebhookSender : IDisposable
             payload["LastPlayedDate"] = eventArgs.UserData.LastPlayedDate.Value;
         }
 
+        PublishToFeed(eventArgs.UserId, payload, logger);
+
         if (await PostAsync(payload, logger).ConfigureAwait(false))
         {
             logger.LogInformation("Plekt watched-state change sent (played: {Played})", eventArgs.UserData.Played);
         }
     }
+
+    // The feed gets every event the webhooks get, whether or not any webhook address is set.
+    private void PublishToFeed(Guid userId, Dictionary<string, object?> payload, ILogger logger)
+    {
+        try
+        {
+            _eventFeed.Publish(userId, payload);
+        }
+        catch (Exception)
+        {
+            // The feed must never stop webhook delivery.
+            logger.LogWarning("Plekt event feed could not store an event (unexpected error)");
+        }
+    }
+
+    /// <summary>
+    /// Serializes a payload exactly as it is posted to webhooks.
+    /// </summary>
+    /// <param name="payload">The payload.</param>
+    /// <returns>The payload as a JSON element.</returns>
+    internal static JsonElement SerializePayload(Dictionary<string, object?> payload) =>
+        JsonSerializer.SerializeToElement(payload, JsonOptions);
 
     private bool ShouldSendProgress(string key)
     {
@@ -265,12 +295,19 @@ public sealed class PlektWebhookSender : IDisposable
             .Where(uri => uri is not null).Cast<Uri>().ToArray();
     }
 
+    internal static void WarnNoEndpointOnce(ref int warned, ILogger logger)
+    {
+        if (Interlocked.Exchange(ref warned, 1) != 0) return;
+        logger.LogWarning("Plekt webhook delivery skipped (no valid webhook address for this event). Shown once until Jellyfin restarts");
+    }
+
     private async Task<bool> PostAsync(Dictionary<string, object?> payload, ILogger logger)
     {
         var endpoints = ResolveEndpoints(Plugin.Instance?.Configuration, payload.GetValueOrDefault("UserId")?.ToString());
         if (endpoints.Count == 0)
         {
-            logger.LogWarning("Plekt webhook delivery failed (no valid webhook address for this event)");
+            // The webhook address is optional (the user event feed works without one), so say it once per load.
+            WarnNoEndpointOnce(ref _noEndpointWarned, logger);
             return false;
         }
         var succeeded = false;

@@ -16,6 +16,12 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     public string AdditionalWebhookUrls { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets a value indicating whether each signed-in user's own Plekt may read
+    /// that user's playback events from <c>GET /Plekt/Events</c>. On by default.
+    /// </summary>
+    public bool EnableUserEventFeed { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the legacy base URL used by earlier plugin versions.
     /// </summary>
     public string PlektUrl { get; set; } = string.Empty;

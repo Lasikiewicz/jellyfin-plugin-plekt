@@ -5,7 +5,7 @@
     <title>Plekt</title>
 </head>
 <body>
-    <div id="PlektConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select">
+    <div id="PlektConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
         <div data-role="content">
             <div class="content-primary">
                 <h2>Plekt connection</h2>
@@ -13,14 +13,22 @@
                 <form id="PlektConfigForm">
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="WebhookUrl">Plekt webhook address</label>
-                        <input id="WebhookUrl" name="WebhookUrl" type="url" is="emby-input" placeholder="http://localhost:5056/api/webhook?token=..." required />
-                        <div class="fieldDescription">Paste the full address exactly as shown in Plekt. Jellyfin must be able to reach the host in that address.</div>
+                        <input id="WebhookUrl" name="WebhookUrl" type="url" is="emby-input" placeholder="http://localhost:5056/api/webhook?token=..." />
+                        <div class="fieldDescription">Optional. Paste the full address exactly as shown in Plekt. Jellyfin must be able to reach the host in that address. Leave it empty if you only use the user event feed below.</div>
                     </div>
                     <h3>Additional users</h3>
                     <p class="fieldDescription">To send another person's activity to their own Plekt account, add a row, choose their Jellyfin user, and paste the complete webhook address from their Plekt account. Each address receives only that user's events. In each Plekt account, connect the matching Jellyfin user.</p>
                     <div id="PlektAdditionalRows"></div>
                     <button is="emby-button" type="button" id="PlektAddUser" class="raised emby-button"><span>Add user</span></button>
-                    <br /><br />
+                    <h3>Users with their own Plekt</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="EnableUserEventFeed" name="EnableUserEventFeed" type="checkbox" is="emby-checkbox" />
+                            <span>Let users' own Plekt read their playback events</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">When on, anyone you share this server with can connect their own Plekt with their Jellyfin sign-in and get their playback updates straight away, with no setup here. Each person can only read their own events. Events are kept in memory for up to 15 minutes and are never saved.</div>
+                    </div>
+                    <br />
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
                 </form>
                 <p id="PlektStatus" role="status" aria-live="polite"></p>
@@ -84,6 +92,7 @@
                     plektUsers = (users || []).slice().sort((a, b) => a.Name.localeCompare(b.Name));
                     document.querySelector('#WebhookUrl').value = config.WebhookUrl || '';
                     loadRows(config.AdditionalWebhookUrls);
+                    document.querySelector('#EnableUserEventFeed').checked = config.EnableUserEventFeed !== false;
                     if (!config.WebhookUrl && config.PlektUrl && config.WebhookSecret) {
                         document.querySelector('#WebhookUrl').value = config.PlektUrl.replace(/\/$/, '') + '/api/webhook?token=' + encodeURIComponent(config.WebhookSecret);
                     }
@@ -113,6 +122,7 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(PlektConfig.pluginUniqueId).then(config => {
                     config.WebhookUrl = document.querySelector('#WebhookUrl').value.trim();
+                    config.EnableUserEventFeed = document.querySelector('#EnableUserEventFeed').checked;
                     config.AdditionalWebhookUrls = entries.join('\n');
                     return ApiClient.updatePluginConfiguration(PlektConfig.pluginUniqueId, config);
                 }).then(result => {
