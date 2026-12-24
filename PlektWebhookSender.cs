@@ -217,6 +217,10 @@ public sealed class PlektWebhookSender : IDisposable
             itemData["SeriesName"] = episode.Series?.Name;
             itemData["SeriesProviderIds"] = episode.Series?.ProviderIds;
             itemData["SeriesProductionYear"] = episode.Series?.ProductionYear;
+            if (episode.IndexNumberEnd.HasValue)
+            {
+                itemData["IndexNumberEnd"] = episode.IndexNumberEnd.Value;
+            }
         }
 
         return new Dictionary<string, object?>
